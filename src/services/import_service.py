@@ -13,7 +13,7 @@ from src.schemas.analytics import MigrateResponse
 logger = logging.getLogger(__name__)
 
 DATA_DIR = Path("data")
-BATCH_SIZE = 10000
+BATCH_SIZE = 50000
 
 VALID_PRODUCTS = {"POS", "AIRTIME", "BILLS", "CARD_PAYMENT", "SAVINGS", "MONIEBOOK", "KYC"}
 VALID_STATUSES = {"SUCCESS", "FAILED", "PENDING"}
