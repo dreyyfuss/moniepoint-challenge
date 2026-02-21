@@ -1,18 +1,22 @@
+from psycopg2.extras import execute_values
 from sqlalchemy import case, func, text
 from sqlalchemy.orm import Session
 
 from src.database import engine
 from src.models.activity import Activity
 
-INSERT_SQL = text("""
+INSERT_TEMPLATE = """
     INSERT INTO activities
         (event_id, merchant_id, event_timestamp, product, event_type,
          amount, status, channel, region, merchant_tier)
-    VALUES
-        (:event_id, :merchant_id, :event_timestamp, :product, :event_type,
-         :amount, :status, :channel, :region, :merchant_tier)
+    VALUES %s
     ON CONFLICT (event_id) DO NOTHING
-""")
+"""
+
+_COLUMNS = (
+    "event_id", "merchant_id", "event_timestamp", "product", "event_type",
+    "amount", "status", "channel", "region", "merchant_tier",
+)
 
 
 class ActivityRepository:
@@ -22,8 +26,18 @@ class ActivityRepository:
     @staticmethod
     def bulk_insert(rows: list[dict]) -> None:
         """Insert rows into the activities table, ignoring duplicate event_ids."""
-        with engine.begin() as conn:
-            conn.execute(INSERT_SQL, rows)
+        raw_conn = engine.raw_connection()
+        try:
+            with raw_conn.cursor() as cur:
+                execute_values(
+                    cur,
+                    INSERT_TEMPLATE,
+                    [tuple(r[c] for c in _COLUMNS) for r in rows],
+                    page_size=len(rows),
+                )
+            raw_conn.commit()
+        finally:
+            raw_conn.close()
 
     def get_top_merchant(self) -> dict | None:
         """Return merchant_id and total successful transaction amount."""

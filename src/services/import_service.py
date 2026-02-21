@@ -1,3 +1,4 @@
+import asyncio
 import csv
 import logging
 import re
@@ -12,7 +13,7 @@ from src.schemas.analytics import MigrateResponse
 logger = logging.getLogger(__name__)
 
 DATA_DIR = Path("data")
-BATCH_SIZE = 5000
+BATCH_SIZE = 50000
 
 VALID_PRODUCTS = {"POS", "AIRTIME", "BILLS", "CARD_PAYMENT", "SAVINGS", "MONIEBOOK", "KYC"}
 VALID_STATUSES = {"SUCCESS", "FAILED", "PENDING"}
@@ -91,41 +92,46 @@ def _parse_row(row: dict[str, str], fallback_date: datetime | None) -> dict | No
     }
 
 
-def import_csv_data() -> MigrateResponse:
-    """Import all CSV files from the data directory into the database."""
+def _process_file(filepath: Path) -> tuple[int, int]:
+    """Parse and import a single CSV file. Returns (imported, skipped) counts."""
+    fallback_date = _parse_date_from_filename(str(filepath))
+    batch: list[dict] = []
+    imported = 0
+    skipped = 0
+
+    with open(filepath, newline="", encoding="utf-8") as f:
+        for row in csv.DictReader(f):
+            parsed = _parse_row(row, fallback_date)
+            if parsed is None:
+                skipped += 1
+                continue
+            batch.append(parsed)
+
+            if len(batch) >= BATCH_SIZE:
+                ActivityRepository.bulk_insert(batch)
+                imported += len(batch)
+                batch = []
+
+    if batch:
+        ActivityRepository.bulk_insert(batch)
+        imported += len(batch)
+
+    logger.info("Imported %s (%d rows, skipped %d)", filepath.name, imported, skipped)
+    return imported, skipped
+
+
+async def import_csv_data() -> MigrateResponse:
+    """Import all CSV files concurrently from the data directory into the database."""
     csv_files = sorted(DATA_DIR.glob("activities_*.csv"))
     if not csv_files:
         return MigrateResponse(files_processed=0, rows_imported=0, rows_skipped=0)
 
-    total_imported = 0
-    total_skipped = 0
+    results = await asyncio.gather(
+        *(asyncio.to_thread(_process_file, filepath) for filepath in csv_files)
+    )
 
-    for filepath in csv_files:
-        fallback_date = _parse_date_from_filename(str(filepath))
-        batch: list[dict] = []
-        imported = 0
-        skipped = 0
-
-        with open(filepath, newline="", encoding="utf-8") as f:
-            for row in csv.DictReader(f):
-                parsed = _parse_row(row, fallback_date)
-                if parsed is None:
-                    skipped += 1
-                    continue
-                batch.append(parsed)
-
-                if len(batch) >= BATCH_SIZE:
-                    ActivityRepository.bulk_insert(batch)
-                    imported += len(batch)
-                    batch = []
-
-        if batch:
-            ActivityRepository.bulk_insert(batch)
-            imported += len(batch)
-
-        total_imported += imported
-        total_skipped += skipped
-        logger.info("Imported %s (%d rows, skipped %d)", filepath.name, imported, skipped)
+    total_imported = sum(imported for imported, _ in results)
+    total_skipped = sum(skipped for _, skipped in results)
 
     return MigrateResponse(
         files_processed=len(csv_files),
